@@ -1,0 +1,62 @@
+name: RW6 T3 synced test installer
+on:
+  push:
+    branches: [cloud/rw6-t3-sync]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CANOPUS_TARGET: redmi-watch-6-3.100.043
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: AstralSightStudios/Facetory
+          ref: fea95ac612f111e307d512a492968ae497d78d23
+          path: facetory
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld lua5.4
+      - name: Verify staged Supervisor and installer
+        run: |
+          set -eo pipefail
+          mkdir out
+          sh scripts/build_canopus_supervisor.sh | tee out/build.log
+          python3 scripts/build_redmi_watch_installer.py --check
+          python3 -m unittest discover -s scripts/tests -p test_rw6_insmod.py
+          mkdir -p face/lua
+          cd watchfaces/canopus-installer-prod/redmi-watch
+          cp main.lua manager_icon.bin canopus_i18n.bin status_{idle,ok,warn,err}.bin "$GITHUB_WORKSPACE/face/lua/"
+          for component in stage1 stage2 loader_profile supervisor; do
+            cp "canopus_$component-$CANOPUS_TARGET.bin" "$GITHUB_WORKSPACE/face/lua/"
+          done
+          luac5.4 -p main.lua
+      - name: Build Lua watchface and verify contents
+        run: |
+          cargo run --locked --manifest-path facetory/rust/Cargo.toml --example package_lua_watchface -- face --entry lua/main.lua --protocol 0x0800 --width 432 --height 514 --package-id 650431000093 --name "Canopus RW6 T3" --output out/Canopus-RW6-3.100.043-T3-sync.bin
+          python3 - <<'PY'
+          from pathlib import Path
+          data = next(Path("out").glob("*.bin")).read_bytes()
+          assert data[:4] == bytes.fromhex("5aa53412") and data[16:20] == bytes.fromhex("00080000")
+          assert data[40:52] == b"650431000093"
+          for f in Path("face/lua").iterdir():
+              assert f.relative_to("face").as_posix().encode() in data and f.read_bytes() in data, f
+          assert b"canopus_supervisor-redmi-watch-6-3.100.031.bin" not in data
+          PY
+          cd out
+          git rev-parse HEAD > source.txt
+          sha256sum *.bin > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RW6-T3-sync
+          path: out/
+          retention-days: 14
